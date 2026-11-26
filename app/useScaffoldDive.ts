@@ -1,10 +1,13 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {currentDevicePolicy,withinDiveWindow} from './renderQuality';
+import {introPending,markIntroPlayed,sceneReady} from './introSignal';
 
 export type DiveState={amount:number;x:number;y:number;speed:number;entry:number;travel:number;portrait:number;exiting?:boolean};
 const clamp=(value:number,min=-1,max=1)=>Math.max(min,Math.min(max,value));
 const smoothstep=(a:number,b:number,x:number)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
+// The intro waits for the depth scene (capped, in case WebGL is unavailable), then a short beat.
+const INTRO_DELAY=150,INTRO_WAIT_MAX=2500,INTRO_HOLD=2200,INTRO_EXIT=900;
 export function useScaffoldDive(){
  const root=useRef<HTMLElement>(null),overlay=useRef<HTMLDivElement>(null);
   const dive=useRef<DiveState>({amount:0,x:0,y:0,speed:0,entry:0,travel:0,portrait:0});
@@ -20,6 +23,7 @@ export function useScaffoldDive(){
   let target=0,tx=0,ty=0,energy=0,frame=0,last=performance.now(),pointerId:number|null=null;
   let originX=0,originY=0,mouseX=.5,mouseY=.5,dragging=false,pinned=false,suppressUntil=0,disposed=false;
   let exitStart=0,exitAmount=0,exitDuration=220,exitPortraitFrom=0,exitPortraitDuration=720;
+  let intro=false,introArmed=false,introTimer:ReturnType<typeof setTimeout>|undefined;
   let layoutDirty=true,maxScroll=0,windowScroll=-Infinity,layoutTimer:ReturnType<typeof setTimeout>|undefined;
   const scene=layer.parentElement!,periphery=page.querySelector<HTMLElement>('.dive-periphery')!;
   const styleCache=new WeakMap<HTMLElement,Map<string,string>>();
@@ -86,12 +90,14 @@ export function useScaffoldDive(){
    else s.amount=exitAmount*Math.pow(1-clamp((now-exitStart)/exitDuration,0,1),3);
    if(target)s.portrait+=(1-s.portrait)*(1-Math.exp(-dt*7));
    else s.portrait=exitPortraitFrom*Math.pow(1-clamp((now-exitStart)/exitPortraitDuration,0,1),2);
+   // The intro holds a dead-on view: no look-around.
+   if(intro){tx=0;ty=0;}
    s.x+=(tx-s.x)*k;s.y+=(ty-s.y)*k;s.speed+=(energy-s.speed)*k;energy*=Math.exp(-dt*9);
    if(target&&s.amount>.999)s.amount=1;
    s.entry=target?Math.sin(Math.PI*s.amount)*strength:0;
    // Downward travel starts in the bottom quarter; upward travel keeps its smaller edge zone.
    const edge=mouseY<.15?-Math.pow((.15-mouseY)/.15,2):mouseY>.75?Math.pow((mouseY-.75)/.25,2):0;
-   const velocity=target&&!reduced.matches?edge*innerHeight*2.7*s.amount:0;
+   const velocity=target&&!reduced.matches&&!intro?edge*innerHeight*2.7*s.amount:0;
    const nextScroll=clamp(window.scrollY+velocity*dt,0,maxScroll);
    s.travel+=(Math.abs(nextScroll-window.scrollY)/Math.max(dt, .001)/innerHeight-s.travel)*k;
    if(Math.abs(nextScroll-window.scrollY)>.1){window.scrollTo({top:nextScroll,behavior:'instant'});}
@@ -115,6 +121,7 @@ export function useScaffoldDive(){
    setActive(true);target=1;wake();window.dispatchEvent(new Event('portfolio-dive'));
   };
   const leave=(duration=220)=>{
+   stopIntro();
    if(!target)return;
    exitStart=performance.now();exitAmount=dive.current.amount;exitDuration=duration;exitPortraitFrom=dive.current.portrait;exitPortraitDuration=Math.max(duration,720);
    target=0;tx=0;ty=0;pinned=false;dive.current.exiting=true;
@@ -168,13 +175,41 @@ export function useScaffoldDive(){
   const queueLayout=()=>{clearTimeout(layoutTimer);layoutTimer=setTimeout(update,150);};
   const layoutObserver=new ResizeObserver(queueLayout);layoutObserver.observe(page);
   void document.fonts.ready.then(()=>{if(!disposed)update();});
+  // Intro: dive briefly once the page has settled, then surface. Any input cancels it.
+  const introEvents=['pointerdown','keydown','wheel','touchstart'] as const;
+  const interrupt=(e:Event)=>{
+   const playing=intro;stopIntro();
+   // A press on the portrait or cue takes over the dive as a normal drag.
+   if(playing&&!(e.type==='pointerdown'&&(e.target as Element).closest?.('[data-dive-trigger]')))leave();
+  };
+  function stopIntro(){
+   clearTimeout(introTimer);introTimer=undefined;intro=false;
+   if(introArmed){introArmed=false;introEvents.forEach(type=>window.removeEventListener(type,interrupt,true));}
+  }
+  const startIntro=()=>{
+   introTimer=undefined;
+   if(disposed||!introArmed||target||document.hidden||window.scrollY>40)return stopIntro();
+   markIntroPlayed();intro=true;mouseX=.5;mouseY=.5;enter();
+   introTimer=setTimeout(()=>leave(INTRO_EXIT),INTRO_HOLD);
+  };
+  if(introPending()){
+   introArmed=true;introEvents.forEach(type=>window.addEventListener(type,interrupt,{capture:true,passive:true}));
+   // Not window 'load': that would also wait on every preview image the intro never shows.
+   const scene=Promise.race([sceneReady,new Promise<void>(resolve=>setTimeout(resolve,INTRO_WAIT_MAX))]);
+   void Promise.all([document.fonts.ready,scene]).then(()=>{
+    if(disposed||!introArmed)return;
+    // Make the copies now, so enter() only reveals them.
+    if(layoutDirty&&!target)capture();
+    introTimer=setTimeout(startIntro,INTRO_DELAY);
+   });
+  }
   const nativeDrag=(e:DragEvent)=>e.preventDefault();
   const visibility=()=>{if(document.hidden)cancel();};
   window.addEventListener('portfolio-renderer-lost',cancel);
   page.addEventListener('pointerdown',down);window.addEventListener('pointermove',move,{passive:policy.touch});window.addEventListener('pointerup',end);window.addEventListener('pointercancel',pointerCancel);
   page.addEventListener('click',click,true);page.addEventListener('dragstart',nativeDrag);window.addEventListener('keydown',keys);window.addEventListener('blur',cancel);
   window.addEventListener('resize',queueLayout);window.addEventListener('scroll',onScroll,{passive:true});document.addEventListener('visibilitychange',visibility);
-  return()=>{disposed=true;if(typeof cancelIdleCallback==='function')cancelIdleCallback(idleCapture);else clearTimeout(idleCapture);layoutObserver.disconnect();clearTimeout(layoutTimer);cancelAnimationFrame(frame);clear();toggle.current=()=>{};
+  return()=>{disposed=true;stopIntro();if(typeof cancelIdleCallback==='function')cancelIdleCallback(idleCapture);else clearTimeout(idleCapture);layoutObserver.disconnect();clearTimeout(layoutTimer);cancelAnimationFrame(frame);clear();toggle.current=()=>{};
    Object.assign(state,{amount:0,x:0,y:0,entry:0,speed:0,travel:0,portrait:0,exiting:false});
    page.removeAttribute('data-diving');page.removeAttribute('data-dive-exiting');page.removeAttribute('data-touch-scene');
    window.removeEventListener('portfolio-renderer-lost',cancel);

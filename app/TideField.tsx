@@ -7,6 +7,7 @@ import {createRenderQuality,renderProfiles,currentDevicePolicy} from './renderQu
 import {bandEdges,decompose} from './spectral';
 import type {RefObject} from 'react';
 import type {DiveState} from './useScaffoldDive';
+import {introPending,markSceneReady} from './introSignal';
 
 const smooth=(a:number,b:number,x:number)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
 
@@ -246,16 +247,28 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
     cardWall=createCardWall(policy.constrained);cardWall.resize(width,height);fieldObjects.mount(cardWall.group);const target=fore&&!foreLost?fore:base;cardWall.prewarm(target);
     // Give the cards a head start so their shaders are in the scene when it compiles.
     const idleTask=(task:()=>void)=>{if(typeof requestIdleCallback==='function')requestIdleCallback(task,{timeout:3000});else window.setTimeout(task,300);};
-    fieldObjects.warm(target,idleTask);if(!policy.touch)idleTask(preparePortrait);requestRender();
+    // Miniatures are built one per task either way; the intro cannot wait on idle periods.
+    const warmed=fieldObjects.warm(target,eager?task=>{window.setTimeout(task,0);}:idleTask);
+    if(eager){
+     // The intro dive is waiting on this scene: build what it shows now, and say when it is ready.
+     void Promise.all([warmed,cardWall.nearReady(),baseCompiled,policy.touch?undefined:spectralReady]).then(markSceneReady);
+    }else if(!policy.touch)idleTask(preparePortrait);
+    requestRender();
    }).catch(()=>{objectsLoading=false;});
   };
   // Load the depth-mode scene in idle time after the page settles, so the first dive opens ready.
   const warmScene=()=>{
    prepareObjects();
+   // The portrait's band analysis is on the intro's path too; it needs only the already-loaded photo.
+   if(eager&&!policy.touch)preparePortrait();
    // The depth-only scaffold and cage shaders would otherwise compile on the first dive frame.
-   if(disposed||contextLost)return;scaffold.visible=cage.visible=true;void base.compileAsync(scene,camera).catch(()=>{});scaffold.visible=cage.visible=false;
+   if(disposed||contextLost)return;scaffold.visible=cage.visible=true;baseCompiled=base.compileAsync(scene,camera).catch(()=>{});scaffold.visible=cage.visible=false;
   };
-  const idlePrepare=typeof requestIdleCallback==='function'?requestIdleCallback(warmScene,{timeout:4000}):window.setTimeout(warmScene,2500);
+  // On a first visit the intro dive is waiting, so warm right after the first frame instead of in idle time.
+  const eager=introPending();let baseCompiled:Promise<unknown>=Promise.resolve(),eagerTimer:ReturnType<typeof setTimeout>|undefined;
+  // Fetch the depth-mode modules alongside the first frame rather than after it.
+  if(eager)void Promise.all([import('./FieldObjects'),import('./CardWall')]).catch(()=>{});
+  const idlePrepare=eager?requestAnimationFrame(()=>{eagerTimer=setTimeout(warmScene,0);}):typeof requestIdleCallback==='function'?requestIdleCallback(warmScene,{timeout:4000}):window.setTimeout(warmScene,2500);
   const geometry=new THREE.BufferGeometry(),depthGeometry=new THREE.BufferGeometry(),veilGeometry=new THREE.BufferGeometry();
   const material=new THREE.ShaderMaterial({uniforms,vertexShader:vertex,fragmentShader:fragment,transparent:true,depthTest:false,depthWrite:false,blending:THREE.AdditiveBlending});
   const veilMaterial=new THREE.ShaderMaterial({uniforms:frontUniforms,vertexShader:vertex,fragmentShader:fragment,transparent:true,depthTest:false,depthWrite:false});
@@ -337,10 +350,11 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
      portraitUniforms.uBase.value=texture(new Uint8Array(result.base.buffer,result.base.byteOffset,result.base.byteLength));portraitUniforms.uBaseFlip.value=1;
      portraitUniforms.uBands.value=texture(packed);
      portraitUniforms.uBandScale.value.set(...(result.scales as [number,number,number,number]));
-     portraitUniforms.uSpectral.value=1;requestRender();
+     portraitUniforms.uSpectral.value=1;requestRender();spectralDone();
     });
    };
-   let portraitRequested=false;
+   let portraitRequested=false,spectralDone=()=>{};
+   const spectralReady=new Promise<void>(resolve=>{spectralDone=resolve;});
    const preparePortrait=()=>{if(!portraitRequested){portraitRequested=true;portraitImage.src='/assets/kevin-portrait-preview.webp';}};
    const resize=()=>{
    const w=backEl.clientWidth,h=backEl.clientHeight;if(!w||!h)return;
@@ -470,7 +484,7 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
   fore?.domElement.addEventListener('webglcontextlost',foreLostEvent);
   fore?.domElement.addEventListener('webglcontextrestored',foreRestoredEvent);
   const observer=new ResizeObserver(queueResize);observer.observe(backEl);resize();
-  return()=>{disposed=true;if(typeof cancelIdleCallback==='function')cancelIdleCallback(idlePrepare);else clearTimeout(idlePrepare);page?.removeAttribute('data-render-quality');fieldObjects?.unmount(portraitGroup);if(cardWall){fieldObjects?.unmount(cardWall.group);cardWall.dispose();}fieldObjects?.dispose();invalidate.current=()=>{};clearTimeout(resizeTimer);cancelAnimationFrame(frame);observer.disconnect();window.removeEventListener('pointermove',move);window.removeEventListener('focusin',focus);window.removeEventListener('scroll',requestRender);window.removeEventListener('portfolio-dive',onDive);
+  return()=>{disposed=true;if(eager){cancelAnimationFrame(idlePrepare);clearTimeout(eagerTimer);}else if(typeof cancelIdleCallback==='function')cancelIdleCallback(idlePrepare);else clearTimeout(idlePrepare);page?.removeAttribute('data-render-quality');fieldObjects?.unmount(portraitGroup);if(cardWall){fieldObjects?.unmount(cardWall.group);cardWall.dispose();}fieldObjects?.dispose();invalidate.current=()=>{};clearTimeout(resizeTimer);cancelAnimationFrame(frame);observer.disconnect();window.removeEventListener('pointermove',move);window.removeEventListener('focusin',focus);window.removeEventListener('scroll',requestRender);window.removeEventListener('portfolio-dive',onDive);
    portraitImage.onload=null;shardGeometry.dispose();portraitMaterials.forEach(materialToDispose=>materialToDispose.dispose());portraitTexture.dispose();spectralTextures.forEach(texture=>texture.dispose());document.removeEventListener('visibilitychange',visibility);reduced.removeEventListener('change',requestRender);video.removeEventListener('loadedmetadata',ready);video.removeEventListener('loadeddata',requestRender);video.removeEventListener('seeked',requestRender);video.removeEventListener('error',videoError);video.pause();video.removeAttribute('src');video.load();geometry.dispose();depthGeometry.dispose();veilGeometry.dispose();scaffoldGeometry.dispose();scaffoldMaterial.dispose();cageGeometry.dispose();cageMaterial.dispose();material.dispose();veilMaterial.dispose();glowTarget.dispose();glowCompositeMaterial.dispose();backgroundGeometry.dispose();backgroundMaterial.dispose();filmTexture.dispose();base.domElement.removeEventListener('webglcontextlost',lost);base.domElement.removeEventListener('webglcontextrestored',restored);base.dispose();base.forceContextLoss();base.domElement.remove();fore?.domElement.removeEventListener('webglcontextlost',foreLostEvent);fore?.domElement.removeEventListener('webglcontextrestored',foreRestoredEvent);fore?.dispose();fore?.forceContextLoss();fore?.domElement.remove();foreEl.remove();};
  },[dive]);
  return <><div ref={backHost} className="tide-back" aria-hidden="true"/>{failed&&<p className="tide-error">The moving field couldn&apos;t load. Your introduction and projects are still available.</p>}</>;

@@ -80,7 +80,7 @@ void main(){
  gl_FragColor=vec4(colour,alpha*uAmount);
 }`;
 
-type Card={node:HTMLElement;left:number;top:number;width:number;height:number;place:ReturnType<typeof cardPlacement>;phase:number;group:THREE.Group|null;building:boolean;entry:{value:number};delay:number};
+type Card={node:HTMLElement;left:number;top:number;width:number;height:number;place:ReturnType<typeof cardPlacement>;phase:number;group:THREE.Group|null;building:boolean;built?:Promise<void>;entry:{value:number};delay:number};
 
 /** Rasterises a card's copy, borders and icons to a canvas at its laid-out positions, without the preview. */
 async function rasteriseCard(node:HTMLElement,scale:number){
@@ -154,7 +154,8 @@ export function createCardWall(constrained:boolean){
  const mesh=(target:THREE.Group,mat:THREE.ShaderMaterial,x:number,y:number,w:number,h:number,z:number,order:number)=>{
   const result=new THREE.Mesh(plane,mat);result.position.set(x,y,z);result.scale.set(w,h,1);result.renderOrder=order;result.frustumCulled=false;target.add(result);return result;
  };
- const build=async(card:Card)=>{
+ const build=(card:Card)=>{card.built=buildCard(card);return card.built;};
+ const buildCard=async(card:Card)=>{
   card.building=true;
   const {node,width:w,height:h,phase,entry}=card,target=new THREE.Group();target.rotation.order='YXZ';
   mesh(target,material(backFragment,{uSize:{value:new THREE.Vector2(w,h)}},entry),0,0,w,h,0,0);
@@ -212,6 +213,12 @@ export function createCardWall(constrained:boolean){
     void build(next).then(()=>{idle=schedule(step);});
    };
    idle=schedule(step);
+  },
+  /** Builds every card the first dive can see now, rather than one per idle slice; resolves once they are complete. */
+  nearReady(){
+   if(!cards.length)layout();
+   const scroll=window.scrollY;
+   return Promise.all(cards.filter(card=>withinDiveWindow(card.top,card.height,scroll,height)).map(card=>card.built??build(card))).then(()=>{});
   },
   update(depth:number,dt:number,frozen:boolean,scroll:number){
    amount.value=depth;

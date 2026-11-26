@@ -396,15 +396,17 @@ export function createFieldObjects(){
    * shader in the scene (cards and portrait included) in parallel where the browser supports it. */
   warm(renderer:THREE.WebGLRenderer,schedule:(task:()=>void)=>void){
    const pending=models.filter(model=>!model.mesh);
-   const step=()=>{
-    const model=pending.shift();
-    if(model){model.mesh=new THREE.Mesh(model.build(),material);model.mesh.name=model.name;model.mesh.visible=false;model.anchor.add(model.mesh);schedule(step);return;}
-    // compile() only visits visible objects, so everything is shown for the traversal and then restored.
-    const hidden:THREE.Object3D[]=[];scene.traverse(object=>{if(!object.visible){hidden.push(object);object.visible=true;}});
-    void renderer.compileAsync(scene,cameraView).catch(()=>{});
-    hidden.forEach(object=>{object.visible=false;});
-   };
-   schedule(step);
+   return new Promise<void>(done=>{
+    const step=()=>{
+     const model=pending.shift();
+     if(model){model.mesh=new THREE.Mesh(model.build(),material);model.mesh.name=model.name;model.mesh.visible=false;model.anchor.add(model.mesh);schedule(step);return;}
+     // compile() only visits visible objects, so everything is shown for the traversal and then restored.
+     const hidden:THREE.Object3D[]=[];scene.traverse(object=>{if(!object.visible){hidden.push(object);object.visible=true;}});
+     void renderer.compileAsync(scene,cameraView).catch(()=>{}).then(()=>done());
+     hidden.forEach(object=>{object.visible=false;});
+    };
+    schedule(step);
+   });
   },
   dispose(){models.forEach(({mesh})=>mesh?.geometry.dispose());material.dispose();scene.clear();}
  };

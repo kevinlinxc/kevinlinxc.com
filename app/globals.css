@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+/* The shadcn kit in components/ is not rendered anywhere; don't generate utilities for it. */
+@source not '../components';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 @custom-variant dark (&:is(.dark *));
@@ -645,6 +647,19 @@ html {
 .dive-navigation .gallery-signature { transform: translateZ(calc(var(--dive) * 85px)); }
 .dive-navigation nav > * { transform: translateZ(calc(var(--dive) * 45px)); }
 .dive-navigation::before, .dive-collection::before { border-color: #9c73e288; }
+/* Opacity below 1 flattens 3D (transform-style: preserve-3d stops applying), so fading these copies as a whole
+   would hold their letters flat until --dive reached exactly 1 and then snap them to depth. Fade the painted
+   parts individually instead, and keep the copy itself fully opaque so the depth grows continuously. */
+.dive-collection .dive-plane > *, .dive-navigation .dive-plane > * { opacity: 1 !important; }
+.dive-letter-line > span, .dive-navigation .gallery-signature, .dive-navigation nav > * { opacity: var(--dive); }
+.dive-collection .collection-heading { border-bottom-color: color-mix(in srgb, #b2d1bd35 calc(var(--dive) * 100%), transparent); }
+.dive-navigation .gallery-header { border-bottom-color: color-mix(in srgb, #b2d1bd1d calc(var(--dive) * 100%), transparent); }
+.dive-collection .collection-filters button[aria-pressed=true] {
+    background: color-mix(in srgb, #c5e0c915 calc(var(--dive) * 100%), transparent);
+    border-color: color-mix(in srgb, #c5e0c949 calc(var(--dive) * 100%), transparent);
+}
+/* The page's hover transitions would trail the per-frame fade. */
+.dive-collection .collection-filters button { transition: none; }
 .dive-periphery {
     display: none;
     position: fixed;
@@ -1339,3 +1354,9 @@ html {
 .dive-edge-top { top: 0; mask-image: linear-gradient(to bottom, #000, transparent); -webkit-mask-image: linear-gradient(to bottom, #000, transparent); }
 .dive-edge-bottom { bottom: 0; mask-image: linear-gradient(to top, #000, transparent); -webkit-mask-image: linear-gradient(to top, #000, transparent); }
 [data-touch-scene][data-render-quality="2"] .dive-edge { backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+/* Center the tagline under the name. Desktop only; the phone layout is
+   already centered. Delete this block to revert. */
+@media(min-width:701px) {
+    .profile-copy>p { text-align: center }
+}
