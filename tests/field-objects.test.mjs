@@ -5,7 +5,7 @@ import {createFieldObjects} from '../app/FieldObjects.ts';
 test('miniatures allocate no geometry until visible, reuse it, and dispose it',()=>{
  const previousDocument=globalThis.document,previousWindow=globalThis.window;
  globalThis.window={scrollY:0};
- const cards=Array.from({length:28},(_,i)=>({getBoundingClientRect:()=>({top:20000+i*480-window.scrollY})}));
+ const cards=Array.from({length:28},(_,i)=>({getBoundingClientRect:()=>({left:70+(i%3)*380,width:360,top:20000+Math.floor(i/3)*480-window.scrollY})}));
  const grid={getBoundingClientRect:()=>({left:70,right:1210}),querySelectorAll:()=>cards};
  globalThis.document={querySelector:()=>grid};
  let renders=0,scene;

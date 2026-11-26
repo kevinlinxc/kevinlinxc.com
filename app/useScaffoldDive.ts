@@ -37,34 +37,23 @@ export function useScaffoldDive(){
   const copies=new Map<HTMLElement,{surface:HTMLDivElement;opacity:string}>();
   const clear=()=>{copies.forEach(({surface,opacity},node)=>{node.style.opacity=opacity;styleCache.delete(node);surface.remove();});copies.clear();};
   const restore=()=>{copies.forEach(({opacity},node)=>{node.style.opacity=opacity;styleCache.delete(node);});};
-  type Box={node:HTMLElement;rect:DOMRect;top:number;pieces:{node:HTMLElement;rect:DOMRect;font:string;letterSpacing:string;color:string}[]};
+  type Box={node:HTMLElement;rect:DOMRect;top:number};
   let boxes:Box[]=[];
   const syncSurfaces=()=>{
    const scroll=window.scrollY;windowScroll=scroll;
-   const visible=boxes.filter(box=>!policy.touch||withinDiveWindow(box.top,box.rect.height,scroll,innerHeight));
+   const visible=boxes.filter(box=>withinDiveWindow(box.top,box.rect.height,scroll,innerHeight));
    const retained=new Set(visible.map(box=>box.node));
    copies.forEach(({surface,opacity},node)=>{if(!retained.has(node)){node.style.opacity=opacity;styleCache.delete(node);surface.remove();copies.delete(node);}});
    const fragment=document.createDocumentFragment();
-   for(const {node,rect,top,pieces} of visible){
+   for(const {node,rect,top} of visible){
     if(copies.has(node))continue;
     const portrait=node.classList.contains('profile-portrait'),type=node.classList.contains('profile-copy'),card=node.hasAttribute('data-field-card');
     const heading=node.classList.contains('collection-heading'),header=node.classList.contains('gallery-header');
     const surface=document.createElement('div');surface.className=`dive-surface${portrait?' dive-portrait':type?' dive-type':card?' dive-project':heading?' dive-collection':header?' dive-navigation':''}`;
-    surface.style.setProperty('--surface-depth',card||heading||node.classList.contains('gallery-footer')?'-280px':type||portrait?'65px':'35px');
+        surface.style.setProperty('--surface-depth',card||heading||node.classList.contains('gallery-footer')?'-280px':type||portrait?'65px':'35px');
     Object.assign(surface.style,{left:`${rect.left}px`,top:`${top}px`,width:`${rect.width}px`,height:`${rect.height}px`});
-    if(card){
-     const backing=document.createElement('div');backing.className='dive-card-backing';surface.appendChild(backing);
-     for(const {node:piece,rect:bounds,font,letterSpacing,color} of pieces){
-      const image=piece.classList.contains('gallery-preview'),title=piece.tagName==='H3',date=piece.classList.contains('gallery-date');
-      const pieceLayer=document.createElement('div');pieceLayer.className=`dive-piece${image?' dive-piece-image':title?' dive-piece-title':''}`;
-      // Each piece is a direct sibling in the 3D space, without a full-card wrapper.
-      Object.assign(pieceLayer.style,{left:`${bounds.left-rect.left}px`,top:`${bounds.top-rect.top}px`,width:`${bounds.width}px`,height:`${bounds.height}px`});
-      pieceLayer.style.setProperty('--piece-depth',`${image?20:title?30:date?24:12}px`);
-      pieceLayer.style.setProperty('--piece-phase',`${-(copies.size*.137+surface.children.length*.193)}s`);
-      const copy=cleanCopy(piece);Object.assign(copy.style,{width:'100%',height:'100%',margin:'0',font,letterSpacing,color});
-      pieceLayer.appendChild(copy);surface.appendChild(pieceLayer);
-     }
-    }else if(!portrait){
+    // Project cards are drawn by the WebGL card wall; their surface only tracks the original's fade.
+    if(!card&&!portrait){
      const plane=document.createElement('div');plane.className='dive-plane dive-base';
      const copy=cleanCopy(node);
      if(type){for(const tag of ['h1','p']){const original=node.querySelector(tag),cloned=copy.querySelector<HTMLElement>(tag);if(original&&cloned)cloned.style.fontSize=getComputedStyle(original).fontSize;}}
@@ -84,9 +73,7 @@ export function useScaffoldDive(){
    // Measure once per layout; scrolling only changes the set of nearby copies.
    const scroll=window.scrollY;
    boxes=[...page.querySelectorAll<HTMLElement>('[data-field-card],.profile-portrait,.profile-copy,.gallery-header,.collection-heading,.gallery-footer')]
-    .filter(node=>!layer.contains(node)).map(node=>{const rect=node.getBoundingClientRect();return {node,rect,top:rect.top+scroll,
-     pieces:node.hasAttribute('data-field-card')?[...node.querySelectorAll<HTMLElement>('.gallery-preview,.gallery-date,h3,.gallery-description,.gallery-project-note,.gallery-card-action,.gallery-clips')].map(piece=>{const css=getComputedStyle(piece);return {node:piece,rect:piece.getBoundingClientRect(),font:css.font,letterSpacing:css.letterSpacing,color:css.color};}):[]
-    };}).filter(({rect})=>rect.width>0);
+    .filter(node=>!layer.contains(node)).map(node=>{const rect=node.getBoundingClientRect();return {node,rect,top:rect.top+scroll};}).filter(({rect})=>rect.width>0);
    maxScroll=Math.max(0,document.documentElement.scrollHeight-innerHeight);
    clear();syncSurfaces();
   };
@@ -95,9 +82,9 @@ export function useScaffoldDive(){
    if(now-last<15){frame=requestAnimationFrame(draw);return;}
    const dt=Math.min((now-last)/1000,.05);last=now;
    const s=dive.current,k=1-Math.exp(-dt*7),strength=reduced.matches?.10:1;
-   if(target)s.amount+=(1-s.amount)*(1-Math.exp(-dt*4.5));
+   if(target)s.amount+=(1-s.amount)*(1-Math.exp(-dt*9));
    else s.amount=exitAmount*Math.pow(1-clamp((now-exitStart)/exitDuration,0,1),3);
-   if(target)s.portrait+=(1-s.portrait)*(1-Math.exp(-dt*3));
+   if(target)s.portrait+=(1-s.portrait)*(1-Math.exp(-dt*7));
    else s.portrait=exitPortraitFrom*Math.pow(1-clamp((now-exitStart)/exitPortraitDuration,0,1),2);
    s.x+=(tx-s.x)*k;s.y+=(ty-s.y)*k;s.speed+=(energy-s.speed)*k;energy*=Math.exp(-dt*9);
    if(target&&s.amount>.999)s.amount=1;
@@ -109,7 +96,8 @@ export function useScaffoldDive(){
    s.travel+=(Math.abs(nextScroll-window.scrollY)/Math.max(dt, .001)/innerHeight-s.travel)*k;
    if(Math.abs(nextScroll-window.scrollY)>.1){window.scrollTo({top:nextScroll,behavior:'instant'});}
    if(layoutDirty&&s.amount>.001){capture();layoutDirty=false;}
-   if(policy.touch&&s.amount>.001&&Math.abs(window.scrollY-windowScroll)>innerHeight*.25)syncSurfaces();
+   // Only copies near the view are kept, on every device; each card costs several composited 3D layers.
+   if(s.amount>.001&&Math.abs(window.scrollY-windowScroll)>innerHeight*.25)syncSurfaces();
    if(!target&&s.amount<.002&&s.portrait<.002){s.amount=0;s.portrait=0;s.x=0;s.y=0;s.speed=0;s.entry=0;s.travel=0;restore();if(policy.touch)clear();page.removeAttribute('data-diving');page.removeAttribute('data-dive-exiting');s.exiting=false;}
    style(scene,'--dive',s.amount.toFixed(3));
    // Camera transforms belong to the camera, not inherited variables on every card.
@@ -172,8 +160,11 @@ export function useScaffoldDive(){
   const cancel=()=>{end();leave();};
   const pointerCancel=(e:PointerEvent)=>{if(e.pointerType==='touch'&&pinned){pointerId=null;dragging=false;}else cancel();};
   const keys=(e:KeyboardEvent)=>{if(e.key==='Escape')cancel();};
-  const onScroll=()=>{if(target||dive.current.amount>.001||dive.current.portrait>.001)wake();};
-  const update=()=>{layoutDirty=true;if(target||dive.current.amount>.001||dive.current.portrait>.001)wake();};
+  const onScroll=()=>{if(target||dive.current.amount>.001||dive.current.portrait>.001)wake();else if(!layoutDirty&&Math.abs(window.scrollY-windowScroll)>innerHeight*.25)prepareIdle(syncSurfaces);};
+  // Copies are made in idle time while the page is flat, so entering depth mode only reveals them.
+  let idleCapture=0;
+  const prepareIdle=(task:()=>void)=>{if(idleCapture)return;const run=()=>{idleCapture=0;if(!disposed&&!target)task();};idleCapture=typeof requestIdleCallback==='function'?requestIdleCallback(run,{timeout:3000}):window.setTimeout(run,500);};
+  const update=()=>{layoutDirty=true;if(target||dive.current.amount>.001||dive.current.portrait>.001)wake();else prepareIdle(capture);};
   const queueLayout=()=>{clearTimeout(layoutTimer);layoutTimer=setTimeout(update,150);};
   const layoutObserver=new ResizeObserver(queueLayout);layoutObserver.observe(page);
   void document.fonts.ready.then(()=>{if(!disposed)update();});
@@ -183,7 +174,7 @@ export function useScaffoldDive(){
   page.addEventListener('pointerdown',down);window.addEventListener('pointermove',move,{passive:policy.touch});window.addEventListener('pointerup',end);window.addEventListener('pointercancel',pointerCancel);
   page.addEventListener('click',click,true);page.addEventListener('dragstart',nativeDrag);window.addEventListener('keydown',keys);window.addEventListener('blur',cancel);
   window.addEventListener('resize',queueLayout);window.addEventListener('scroll',onScroll,{passive:true});document.addEventListener('visibilitychange',visibility);
-  return()=>{disposed=true;layoutObserver.disconnect();clearTimeout(layoutTimer);cancelAnimationFrame(frame);clear();toggle.current=()=>{};
+  return()=>{disposed=true;if(typeof cancelIdleCallback==='function')cancelIdleCallback(idleCapture);else clearTimeout(idleCapture);layoutObserver.disconnect();clearTimeout(layoutTimer);cancelAnimationFrame(frame);clear();toggle.current=()=>{};
    Object.assign(state,{amount:0,x:0,y:0,entry:0,speed:0,travel:0,portrait:0,exiting:false});
    page.removeAttribute('data-diving');page.removeAttribute('data-dive-exiting');page.removeAttribute('data-touch-scene');
    window.removeEventListener('portfolio-renderer-lost',cancel);

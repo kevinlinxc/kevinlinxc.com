@@ -2,7 +2,9 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type {createFieldObjects} from './FieldObjects';
+import type {createCardWall} from './CardWall';
 import {createRenderQuality,renderProfiles,currentDevicePolicy} from './renderQuality';
+import {bandEdges,decompose} from './spectral';
 import type {RefObject} from 'react';
 import type {DiveState} from './useScaffoldDive';
 
@@ -49,7 +51,7 @@ float heightAt(vec2 p,float filmHeight){
  float distance=length(p-uPointer);
  float wake=cos(distance*11.-uTime*.65)*exp(-distance*1.8)*.045;
  float relaxation=1.-uCalm;
- return (waves(p)*mix(.1,1.,relaxation)+filmHeight*.38*relaxation+wake*mix(.15,1.,relaxation))*(1.-occupied(p)*.9)+probability(p);
+ return (waves(p)*mix(.1,1.,relaxation)+filmHeight*.38+wake*mix(.15,1.,relaxation))*(1.-occupied(p)*.9)+probability(p);
 }
 vec4 projectDepth(vec3 world,vec2 flatPosition){
  float yaw=uOrbit.x*1.335177*uDive,pitch=-uOrbit.y*1.335177*uDive;
@@ -105,64 +107,81 @@ void main(){
 }`;
 const backgroundVertex=`varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`;
 const backgroundFragment=`varying vec2 vUv;${field}
-void main(){vec2 p=(vUv-.5)*vec2(uAspect,1.)*2.;float w=waves(p)*(1.-uCalm*.9)+probability(p);float f=(texture2D(uFilm,filmUV(p)).r-.5)*uReady*(1.-uCalm);float glow=exp(-abs(w+f*.2)*12.);vec3 c=vec3(.006,.014,.032)+vec3(.014,.026,.048)*glow; c+=vec3(.008,.014,.038)*smoothstep(-.3,.3,f);gl_FragColor=vec4(c,1.);}`;
+void main(){vec2 p=(vUv-.5)*vec2(uAspect,1.)*2.;float w=waves(p)*(1.-uCalm*.9)+probability(p);float f=(texture2D(uFilm,filmUV(p)).r-.5)*uReady;float glow=exp(-abs(w+f*.2)*12.);vec3 c=vec3(.006,.014,.032)+vec3(.014,.026,.048)*glow; c+=vec3(.008,.014,.038)*smoothstep(-.3,.3,f);gl_FragColor=vec4(c,1.);}`;
 
-const portraitVertex = `
-varying vec2 vUv;
-varying float vAlpha;
-uniform float uTime,uPortrait,uChannel;
+// Spatial-frequency portrait: layer 1 is the progressive reconstruction,
+// 2-5 the detail bands (low to high) peeled toward the viewer.
+const portraitShared = `
+uniform float uTime,uPortrait,uKind,uSweep,uSpectral,uBaseFlip;
 uniform vec2 uPortraitSize;
-uniform sampler2D uPortraitTex;
-float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453123);}
-float noise(vec2 p){
- vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
- return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);
-}
-// Domain-warped fbm keeps folding the relief into new shapes instead of just sliding it.
-float relief(vec2 p,float phase){
- vec2 q=vec2(noise(p+phase),noise(p+vec2(5.2,1.3)-phase));
- return noise(p+1.8*q+vec2(3.7,8.1));
-}
-float luminance(vec2 p){return dot(texture2D(uPortraitTex,p).rgb,vec3(.299,.587,.114));}
+uniform vec4 uBandScale;
+uniform sampler2D uBase,uBands;
+float spread(){return smoothstep(.45,.95,uPortrait);}
+float band(vec4 b,float k){return k<.5?b.x:k<1.5?b.y:k<2.5?b.z:b.w;}
+`;
+// The photo and its bands shatter into tiles that drift apart through depth,
+// coarse shards for the base, progressively finer and farther for higher bands.
+const shardVertex = `
+attribute vec2 aTile,aLocal;
+attribute float aSeed;
+varying vec2 vUv,vTile;
+varying float vAlpha,vLift,vShard;
+${portraitShared}
+vec3 hash3(float s){return fract(sin(vec3(s*12.9898,s*78.233,s*37.719))*43758.5453);}
+mat2 turn(float a){return mat2(cos(a),-sin(a),sin(a),cos(a));}
 void main(){
- // Flat photo first, then the relief extrudes, so the motion reads as derived from the image.
- // Flattening completes as the camera returns, so the relief never lingers in 2D.
- float t=smoothstep(.5+uChannel*.03,.95+uChannel*.03,uPortrait);
- float unit=uPortraitSize.x;
- // The image supplies the height field: bright areas jut, and edges jut harder.
- float height=luminance(uv),e=.006;
- vec2 gradient=vec2(height-luminance(uv+vec2(e,0.)),height-luminance(uv+vec2(0.,e)));
- float edge=clamp(length(gradient)*4.,0.,1.);
- vec2 seed=vec2(uChannel*13.13,uChannel*7.77);
- float field=relief(uv*3.6+seed,uTime*.22+uChannel*1.7);
- float detail=relief(uv*8.4-seed,uTime*.34-uChannel*.9);
- float lift=(height-.5)*1.5+edge*.6+(field-.55)*.45+(detail-.5)*.15;
- // The smear follows the image's own gradients, with a little noise for the slow evolution.
- vec2 warp=(gradient*1.1+(vec2(field,detail)-.55)*.22)*unit*t;
- float sway=sin(uTime*.27+uChannel*2.1);
- float depth=((uChannel-1.)*(.2+.07*sway)+lift*.3)*unit*t;
- vec2 sized=position.xy*uPortraitSize*(1.+(uChannel-1.)*(.06+.025*sway)*t);
- vec3 local=vec3(sized.x+warp.x,sized.y+warp.y,depth);
- gl_Position=projectionMatrix*modelViewMatrix*vec4(local,1.);
- vUv=uv;
+ float t=spread(),unit=uPortraitSize.x,k=uKind-1.;
+ vec3 h=hash3(aSeed+uKind*17.31);
+ vec2 st=vec2(uv.x,1.-uv.y);
+ float v=k>.5?(band(texture2D(uBands,st),k-1.)-.5)*2.*uSpectral:0.;
+ vLift=v;
+ // Higher bands keep a smaller part of each tile, so they read as finer debris.
+ vec2 local=(position.xy-aTile)*(1.-(.14*k+.12*h.z)*t);
+ float spin=(h.x-.5)*(2.2+k*.8)*t+sin(uTime*(.2+h.y*.3)+aSeed)*.25*t;
+ local=turn(spin)*local;
+ float tilt=(h.y-.5)*2.4*t;
+ vec3 shard=vec3(local.x,local.y*cos(tilt),local.y*sin(tilt));
+ vec2 dir=normalize(aTile+(h.xy-.5)*.45+1e-4);
+ float burst=(.12+.75*h.z*h.z+.3*k)*t;
+ vec2 drift=turn(uTime*(.03+.05*h.x)*(1.+k*.4)+k*.9)*dir*burst;
+ float z=((h.y-.5)*1.3+.12*k+.04*sin(uTime*.4+aSeed*3.))*t+v*.05*t;
+ vec3 p=vec3((aTile+drift)*uPortraitSize+shard.xy*uPortraitSize,(z+shard.z)*unit);
+ gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+ vUv=uv;vTile=aLocal;vShard=h.z;
  vAlpha=smoothstep(.04,.24,uPortrait);
 }`;
 const portraitFragment = `
-uniform sampler2D uPortraitTex;
-uniform float uChannel;
-varying vec2 vUv;
-varying float vAlpha;
+varying vec2 vUv,vTile;
+varying float vAlpha,vLift,vShard;
+${portraitShared}
+vec3 hue(float k){return k<.5?vec3(.49,.42,1.):k<1.5?vec3(.21,.79,.94):k<2.5?vec3(.45,.91,.68):vec3(1.,.93,.77);}
 void main(){
- vec2 centered=vUv-.5;
- float radius=length(centered);
- if(radius>.5)discard;
- vec4 texel=texture2D(uPortraitTex,vUv);
- vec3 tint=vec3(0.);
- if(uChannel<.5)tint.r=texel.r;
- else if(uChannel<1.5)tint.g=texel.g;
- else tint.b=texel.b;
- float edge=1.-smoothstep(.47,.5,radius);
- gl_FragColor=vec4(tint,vAlpha*edge);
+ vec2 c=vUv-.5;float r=length(c);
+ if(r>.5)discard;
+ float rim=1.-smoothstep(.47,.5,r),t=spread();
+ vec2 inset=min(vTile,1.-vTile);
+ float edge=(1.-smoothstep(.0,.09,min(inset.x,inset.y)))*t;
+ vec2 st=vec2(vUv.x,1.-vUv.y);
+ if(uKind<1.5){
+  vec3 base=texture2D(uBase,mix(vUv,st,uBaseFlip)).rgb;
+  vec4 b=(texture2D(uBands,st)-.5)*2.*uBandScale;
+  vec4 w=clamp(vec4(uSweep)-vec4(0.,1.,2.,3.),0.,1.);
+  vec3 col=base+dot(b,w)*uSpectral;
+  // Scattered shards cool toward the field's palette and pick up lit edges.
+  float lum=dot(col,vec3(.299,.587,.114));
+  vec3 holo=mix(vec3(.12,.1,.45),vec3(.35,.92,1.),smoothstep(.15,.85,lum));
+  col=mix(col,holo,t*(.45+.3*vShard))+mix(vec3(.4,.85,1.),vec3(1.,.35,.6),vShard)*edge*.8;
+  gl_FragColor=vec4(col,vAlpha*rim*mix(1.,.82,t));
+ }else{
+  float k=uKind-2.;
+  float v=(band(texture2D(uBands,st),k)-.5)*2.*uSpectral;
+  // The band being added to the reconstruction flares; the others idle as faint filigree.
+  float focus=.45+.9*exp(-pow((uSweep-k-.5)*1.5,2.));
+  vec3 col=v>0.?hue(k):vec3(.96,.39,.58);
+  float a=min(1.,pow(abs(v),.8)*1.1)*focus;
+  vec3 light=col*a+hue(k)*(.04+edge*.6)*focus;
+  gl_FragColor=vec4(light*vAlpha*rim*t,1.);
+ }
 }`;
 
 export default function TideField({dive}:{dive?:RefObject<DiveState>}){
@@ -174,6 +193,8 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
   const policy=currentDevicePolicy();
   let base:THREE.WebGLRenderer;
   try{base=new THREE.WebGLRenderer({antialias:false,stencil:false,powerPreference:policy.constrained?'default':'high-performance'});}catch{queueMicrotask(()=>setFailed(true));return;}
+  // The shaders are fixed; reading compile logs on first use would stall until each program links.
+  base.debug.checkShaderErrors=false;
   backEl.appendChild(base.domElement);
   const video=document.createElement('video');
   video.muted=true;video.loop=true;video.playsInline=true;video.preload='auto';video.src='/assets/bad-apple-field.mp4';
@@ -198,24 +219,43 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
   const portraitTexture=new THREE.CanvasTexture(portraitCanvas);portraitTexture.minFilter=THREE.LinearFilter;portraitTexture.magFilter=THREE.LinearFilter;portraitTexture.generateMipmaps=false;
   const uniforms={uTime:{value:0},uAspect:{value:1},uScroll:{value:0},uReady:{value:0},uCalm:{value:0},uStory:{value:0},uDive:{value:0},uEntry:{value:0},uOrbit:{value:new THREE.Vector2()},uCard:{value:new THREE.Vector4(8,8,.6,.4)},uResolve:{value:0},uPresence:{value:0},uPointer:{value:new THREE.Vector2()},uTypeCenter:{value:new THREE.Vector2()},uFilm:{value:filmTexture},uRatio:{value:1},uLayer:{value:0},uPortrait:{value:0},uPageScroll:{value:0},uPortraitCenter:{value:new THREE.Vector2()}};
   const frontUniforms={...uniforms,uLayer:{value:1}};
-  const portraitUniforms={...uniforms,uPortraitTex:{value:portraitTexture},uPortraitSize:{value:new THREE.Vector2()},uChannel:{value:0}};
+  const blank=(color:number[])=>{const texture=new THREE.DataTexture(new Uint8Array(color),1,1);texture.needsUpdate=true;return texture;};
+  const spectralTextures:THREE.Texture[]=[blank([128,128,128,128])];
+  const portraitUniforms={...uniforms,uPortraitSize:{value:new THREE.Vector2()},uKind:{value:0},uBase:{value:portraitTexture as THREE.Texture},uBaseFlip:{value:0},uBands:{value:spectralTextures[0]},
+   uBandScale:{value:new THREE.Vector4()},uSpectral:{value:0},uSweep:{value:4}};
+  let spectralClock=0,sweep=4;
+  // Reconstruction cycle: hold the photo, dissolve to the low-pass base, then add bands back one at a time.
+  const sweepAt=(clock:number)=>{const p=clock%9.5,ease=(x:number)=>x*x*(3-2*x);
+   if(p<1)return 4;if(p<2.6)return 4*(1-ease((p-1)/1.6));if(p<3.3)return 0;if(p<8)return 4*ease((p-3.3)/4.7);return 4;};
   const camera=new THREE.Camera(),scene=new THREE.Scene();
   // A transparent foreground canvas lets the shared 3D pass sort above the DOM project panels instead of behind them.
   let fore:THREE.WebGLRenderer|null=null,foreLost=false,foreActive=false;
   const foreEl=document.createElement('div');foreEl.className='tide-fore';foreEl.setAttribute('aria-hidden','true');(page??document.body).appendChild(foreEl);
   try{
    fore=new THREE.WebGLRenderer({alpha:true,antialias:false,stencil:false,powerPreference:policy.constrained?'default':'high-performance'});
-   fore.setClearColor(0x000000,0);foreEl.appendChild(fore.domElement);
+   fore.setClearColor(0x000000,0);fore.debug.checkShaderErrors=false;foreEl.appendChild(fore.domElement);
   }catch{fore=null;foreEl.remove();}
-  let fieldObjects:ReturnType<typeof createFieldObjects>|undefined,objectsLoading=false;
+  let fieldObjects:ReturnType<typeof createFieldObjects>|undefined,cardWall:ReturnType<typeof createCardWall>|undefined,objectsLoading=false;
   const prepareObjects=()=>{
    if(fieldObjects||objectsLoading||disposed)return;
    objectsLoading=true;
-   void import('./FieldObjects').then(({createFieldObjects})=>{
+   void Promise.all([import('./FieldObjects'),import('./CardWall')]).then(([{createFieldObjects},{createCardWall}])=>{
     if(disposed)return;
-    fieldObjects=createFieldObjects();fieldObjects.resize(width,height);fieldObjects.mount(portraitGroup);requestRender();
+    fieldObjects=createFieldObjects();fieldObjects.resize(width,height);fieldObjects.mount(portraitGroup);
+    // Project cards render in this same scene, so they share the dive camera and depth-sort with the miniatures.
+    cardWall=createCardWall(policy.constrained);cardWall.resize(width,height);fieldObjects.mount(cardWall.group);const target=fore&&!foreLost?fore:base;cardWall.prewarm(target);
+    // Give the cards a head start so their shaders are in the scene when it compiles.
+    const idleTask=(task:()=>void)=>{if(typeof requestIdleCallback==='function')requestIdleCallback(task,{timeout:3000});else window.setTimeout(task,300);};
+    fieldObjects.warm(target,idleTask);if(!policy.touch)idleTask(preparePortrait);requestRender();
    }).catch(()=>{objectsLoading=false;});
   };
+  // Load the depth-mode scene in idle time after the page settles, so the first dive opens ready.
+  const warmScene=()=>{
+   prepareObjects();
+   // The depth-only scaffold and cage shaders would otherwise compile on the first dive frame.
+   if(disposed||contextLost)return;scaffold.visible=cage.visible=true;void base.compileAsync(scene,camera).catch(()=>{});scaffold.visible=cage.visible=false;
+  };
+  const idlePrepare=typeof requestIdleCallback==='function'?requestIdleCallback(warmScene,{timeout:4000}):window.setTimeout(warmScene,2500);
   const geometry=new THREE.BufferGeometry(),depthGeometry=new THREE.BufferGeometry(),veilGeometry=new THREE.BufferGeometry();
   const material=new THREE.ShaderMaterial({uniforms,vertexShader:vertex,fragmentShader:fragment,transparent:true,depthTest:false,depthWrite:false,blending:THREE.AdditiveBlending});
   const veilMaterial=new THREE.ShaderMaterial({uniforms:frontUniforms,vertexShader:vertex,fragmentShader:fragment,transparent:true,depthTest:false,depthWrite:false});
@@ -246,11 +286,22 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
    const background=new THREE.Mesh(backgroundGeometry,backgroundMaterial);background.frustumCulled=false;glowScene.add(background);
    const glowCompositeMaterial=new THREE.ShaderMaterial({uniforms:{uGlow:{value:glowTarget.texture}},vertexShader:backgroundVertex,fragmentShader:'uniform sampler2D uGlow; varying vec2 vUv; void main(){gl_FragColor=texture2D(uGlow,vUv);}',depthTest:false,depthWrite:false});
    const glowComposite=new THREE.Mesh(backgroundGeometry,glowCompositeMaterial);glowComposite.frustumCulled=false;scene.add(glowComposite);
-   const portraitGeometry=new THREE.PlaneGeometry(1,1,policy.constrained?40:72,policy.constrained?40:72);
    // DoubleSide so the relief stays visible as the camera orbits past it.
-   const portraitMaterials=[0,1,2].map(channel=>new THREE.ShaderMaterial({uniforms:{...portraitUniforms,uChannel:{value:channel}},vertexShader:portraitVertex,fragmentShader:portraitFragment,transparent:true,depthTest:true,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending}));
+   const portraitMaterials=[1,2,3,4,5].map(kind=>new THREE.ShaderMaterial({uniforms:{...portraitUniforms,uKind:{value:kind}},vertexShader:shardVertex,fragmentShader:portraitFragment,transparent:true,depthTest:true,depthWrite:false,side:THREE.DoubleSide,blending:kind===1?THREE.NormalBlending:THREE.AdditiveBlending}));
+   // Every tile owns its four corners so it can leave its neighbours.
+   const shardGeometry=new THREE.BufferGeometry();{
+    const tiles=policy.constrained?12:16,position:number[]=[],uv:number[]=[],tile:number[]=[],local:number[]=[],seed:number[]=[],index:number[]=[];
+    for(let y=0;y<tiles;y++)for(let x=0;x<tiles;x++){
+     const v=position.length/3,s=Math.random()*100,cx=(x+.5)/tiles-.5,cy=(y+.5)/tiles-.5;
+     for(const [u,w] of [[0,0],[1,0],[0,1],[1,1]]){const px=(x+u)/tiles-.5,py=(y+w)/tiles-.5;position.push(px,py,0);uv.push(px+.5,py+.5);tile.push(cx,cy);local.push(u,w);seed.push(s);}
+     index.push(v,v+1,v+2,v+2,v+1,v+3);
+    }
+    shardGeometry.setAttribute('position',new THREE.Float32BufferAttribute(position,3));shardGeometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+    shardGeometry.setAttribute('aTile',new THREE.Float32BufferAttribute(tile,2));shardGeometry.setAttribute('aLocal',new THREE.Float32BufferAttribute(local,2));
+    shardGeometry.setAttribute('aSeed',new THREE.Float32BufferAttribute(seed,1));shardGeometry.setIndex(index);
+   }
    const portraitGroup=new THREE.Group();portraitGroup.frustumCulled=false;
-   const portraitLayers=portraitMaterials.map(material=>{const layer=new THREE.Mesh(portraitGeometry,material);layer.frustumCulled=false;layer.renderOrder=3;layer.visible=false;portraitGroup.add(layer);return layer;});
+   const portraitLayers=portraitMaterials.map((material,index)=>{const layer=new THREE.Mesh(shardGeometry,material);layer.frustumCulled=false;layer.renderOrder=4+index;layer.visible=false;portraitGroup.add(layer);return layer;});
    const updateAnchor=()=>{
     const node=document.querySelector<HTMLElement>('.profile-intro .profile-portrait');if(!node)return;
     const bounds=node.getBoundingClientRect();
@@ -274,13 +325,27 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
     context.drawImage(portraitImage,sourceX,sourceY,sourceSize,sourceSize,0,0,size,size);
     portraitTexture.needsUpdate=true;
     requestRender();
+    // Decompose a smaller copy into spatial-frequency bands, off the main thread.
+    const n=policy.constrained?128:256,analysis=document.createElement('canvas');analysis.width=n;analysis.height=n;
+    const analysisContext=analysis.getContext('2d',{willReadFrequently:true});if(!analysisContext)return;
+    analysisContext.drawImage(canvas,0,0,n,n);
+    void decompose(new Uint8ClampedArray(analysisContext.getImageData(0,0,n,n).data),n,n,bandEdges).then(result=>{
+     if(disposed)return;
+     const packed=new Uint8Array(n*n*4);
+     result.bands.forEach((band,k)=>{const scale=result.scales[k];for(let i=0;i<band.length;i++)packed[i*4+k]=128+127*Math.max(-1,Math.min(1,band[i]/scale));});
+     const texture=(data:Uint8Array)=>{const t=new THREE.DataTexture(data,n,n);t.minFilter=THREE.LinearFilter;t.magFilter=THREE.LinearFilter;t.needsUpdate=true;spectralTextures.push(t);return t;};
+     portraitUniforms.uBase.value=texture(new Uint8Array(result.base.buffer,result.base.byteOffset,result.base.byteLength));portraitUniforms.uBaseFlip.value=1;
+     portraitUniforms.uBands.value=texture(packed);
+     portraitUniforms.uBandScale.value.set(...(result.scales as [number,number,number,number]));
+     portraitUniforms.uSpectral.value=1;requestRender();
+    });
    };
    let portraitRequested=false;
    const preparePortrait=()=>{if(!portraitRequested){portraitRequested=true;portraitImage.src='/assets/kevin-portrait-preview.webp';}};
    const resize=()=>{
    const w=backEl.clientWidth,h=backEl.clientHeight;if(!w||!h)return;
    width=w;height=h;
-   fieldObjects?.resize(w,h);
+   fieldObjects?.resize(w,h);cardWall?.resize(w,h);
    // Limit fill rate on Retina/large displays while preserving full CSS coverage.
    const profile=renderProfiles[quality.tier];
    const ratio=Math.min(devicePixelRatio,profile.pixelRatio,policy.pixelRatio,Math.sqrt(Math.min(profile.pixels,policy.pixels)/(w*h)));
@@ -330,7 +395,8 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
    if(elapsed<interval){scheduleRender();return;}
    const dt=Math.min(elapsed/1000,.1);last=now-(elapsed%interval);
    const scroll=Math.max(0,window.scrollY/Math.max(1,innerHeight));
-   const frozen=reduced.matches,still=frozen||scroll>1.1;
+   // The film keeps playing at every scroll depth; only reduced motion holds it still.
+   const frozen=reduced.matches,still=frozen;
    if(loaded&&still!==wasStill){if(still)video.pause();else play();wasStill=still;}
    const depth=dive?.current;
    if(frozen&&!dirty&&!depth?.amount&&!depth?.portrait&&!uniforms.uDive.value)return;
@@ -350,6 +416,12 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
    // Portrait positions are in document coordinates; do not shade them far below home.
    const portraitVisible=uniforms.uPortrait.value>.001&&(!policy.touch||scroll<2.5);
    portraitLayers.forEach(layer=>{layer.visible=portraitVisible;});
+   if(portraitVisible){
+    const settled=portraitAmount>.9&&!depth?.exiting&&!frozen;
+    spectralClock=settled?spectralClock+dt:0;
+    sweep=settled?sweepAt(spectralClock):sweep+(4-sweep)*(1-Math.exp(-dt*6));
+    portraitUniforms.uSweep.value=sweep;
+   }
    if(inDepth){prepareObjects();if(!policy.touch||scroll<2.5)preparePortrait();}
    scaffold.visible=inDepth&&!depth?.exiting;
    dots.geometry=inDepth?depthGeometry:geometry;
@@ -371,14 +443,14 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
    if(fore&&!foreLost){
     // Only touch the overlay while 3D content is on screen, then clear it once on the way out.
     if(active3d||foreActive){fore.clear();foreActive=active3d;}
-    if(active3d)fieldObjects?.render(fore,depth,dt,frozen);
+    if(active3d){cardWall?.update(diveAmount,dt,frozen,window.scrollY);fieldObjects?.render(fore,depth,dt,frozen);}
    }
-   else fieldObjects?.render(base,depth,dt,frozen);
+   else{cardWall?.update(diveAmount,dt,frozen,window.scrollY);fieldObjects?.render(base,depth,dt,frozen);}
    if(!frozen||diveAmount>0||portraitAmount>0)scheduleRender();
   }
   const visibility=()=>{if(document.hidden){cancelAnimationFrame(frame);frame=0;video.pause();wasStill=true;}else{quality.reset();last=performance.now()-interval;requestRender();}};
   window.addEventListener('scroll',requestRender,{passive:true});
-   const onDive=()=>{updateAnchor();prepareObjects();if(!policy.touch||window.scrollY<height*2.5)preparePortrait();fieldObjects?.layout();requestRender();};
+   const onDive=()=>{updateAnchor();prepareObjects();cardWall?.layout();if(!policy.touch||window.scrollY<height*2.5)preparePortrait();fieldObjects?.layout();requestRender();};
    window.addEventListener('portfolio-dive',onDive);
   document.addEventListener('visibilitychange',visibility);
   reduced.addEventListener('change',requestRender);
@@ -398,8 +470,8 @@ export default function TideField({dive}:{dive?:RefObject<DiveState>}){
   fore?.domElement.addEventListener('webglcontextlost',foreLostEvent);
   fore?.domElement.addEventListener('webglcontextrestored',foreRestoredEvent);
   const observer=new ResizeObserver(queueResize);observer.observe(backEl);resize();
-  return()=>{disposed=true;page?.removeAttribute('data-render-quality');fieldObjects?.unmount(portraitGroup);fieldObjects?.dispose();invalidate.current=()=>{};clearTimeout(resizeTimer);cancelAnimationFrame(frame);observer.disconnect();window.removeEventListener('pointermove',move);window.removeEventListener('focusin',focus);window.removeEventListener('scroll',requestRender);window.removeEventListener('portfolio-dive',onDive);
-   portraitImage.onload=null;portraitGeometry.dispose();portraitMaterials.forEach(materialToDispose=>materialToDispose.dispose());portraitTexture.dispose();document.removeEventListener('visibilitychange',visibility);reduced.removeEventListener('change',requestRender);video.removeEventListener('loadedmetadata',ready);video.removeEventListener('loadeddata',requestRender);video.removeEventListener('seeked',requestRender);video.removeEventListener('error',videoError);video.pause();video.removeAttribute('src');video.load();geometry.dispose();depthGeometry.dispose();veilGeometry.dispose();scaffoldGeometry.dispose();scaffoldMaterial.dispose();cageGeometry.dispose();cageMaterial.dispose();material.dispose();veilMaterial.dispose();glowTarget.dispose();glowCompositeMaterial.dispose();backgroundGeometry.dispose();backgroundMaterial.dispose();filmTexture.dispose();base.domElement.removeEventListener('webglcontextlost',lost);base.domElement.removeEventListener('webglcontextrestored',restored);base.dispose();base.forceContextLoss();base.domElement.remove();fore?.domElement.removeEventListener('webglcontextlost',foreLostEvent);fore?.domElement.removeEventListener('webglcontextrestored',foreRestoredEvent);fore?.dispose();fore?.forceContextLoss();fore?.domElement.remove();foreEl.remove();};
+  return()=>{disposed=true;if(typeof cancelIdleCallback==='function')cancelIdleCallback(idlePrepare);else clearTimeout(idlePrepare);page?.removeAttribute('data-render-quality');fieldObjects?.unmount(portraitGroup);if(cardWall){fieldObjects?.unmount(cardWall.group);cardWall.dispose();}fieldObjects?.dispose();invalidate.current=()=>{};clearTimeout(resizeTimer);cancelAnimationFrame(frame);observer.disconnect();window.removeEventListener('pointermove',move);window.removeEventListener('focusin',focus);window.removeEventListener('scroll',requestRender);window.removeEventListener('portfolio-dive',onDive);
+   portraitImage.onload=null;shardGeometry.dispose();portraitMaterials.forEach(materialToDispose=>materialToDispose.dispose());portraitTexture.dispose();spectralTextures.forEach(texture=>texture.dispose());document.removeEventListener('visibilitychange',visibility);reduced.removeEventListener('change',requestRender);video.removeEventListener('loadedmetadata',ready);video.removeEventListener('loadeddata',requestRender);video.removeEventListener('seeked',requestRender);video.removeEventListener('error',videoError);video.pause();video.removeAttribute('src');video.load();geometry.dispose();depthGeometry.dispose();veilGeometry.dispose();scaffoldGeometry.dispose();scaffoldMaterial.dispose();cageGeometry.dispose();cageMaterial.dispose();material.dispose();veilMaterial.dispose();glowTarget.dispose();glowCompositeMaterial.dispose();backgroundGeometry.dispose();backgroundMaterial.dispose();filmTexture.dispose();base.domElement.removeEventListener('webglcontextlost',lost);base.domElement.removeEventListener('webglcontextrestored',restored);base.dispose();base.forceContextLoss();base.domElement.remove();fore?.domElement.removeEventListener('webglcontextlost',foreLostEvent);fore?.domElement.removeEventListener('webglcontextrestored',foreRestoredEvent);fore?.dispose();fore?.forceContextLoss();fore?.domElement.remove();foreEl.remove();};
  },[dive]);
  return <><div ref={backHost} className="tide-back" aria-hidden="true"/>{failed&&<p className="tide-error">The moving field couldn&apos;t load. Your introduction and projects are still available.</p>}</>;
 }

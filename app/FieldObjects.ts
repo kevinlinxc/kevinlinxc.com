@@ -301,6 +301,15 @@ function tesla(){
  });
 }
 
+/** Where a project card sits in depth mode: spread apart onto a cylinder around the viewer, like a curved
+ * monitor, with edges wrapping forward and turned toward the centre, plus a stable per-card jitter.
+ * Shared with the miniatures so they can keep clear of the cards. */
+export function cardPlacement(left:number,width:number,top:number,firstTop:number,viewport:number){
+ const seed=(n:number)=>{const v=Math.sin(left*12.9898+top*78.233+n*37.719)*43758.5453;return v-Math.floor(v)-.5;};
+ const radius=1900,centre=left+width/2-viewport/2,angle=(centre*1.7+seed(1)*110)/radius;
+ return {shiftX:radius*Math.sin(angle)-centre,shiftY:(top-firstTop)*.22+seed(2)*90,curveZ:radius*(1-Math.cos(angle))+seed(3)*200,yaw:-angle*180/Math.PI+seed(4)*10};
+}
+
 export function createFieldObjects(){
  const scene=new THREE.Scene(),cameraView=new THREE.PerspectiveCamera(45,1,1,30000);
  const rig=new THREE.Group(),documentSpace=new THREE.Group();scene.add(rig);rig.add(documentSpace);
@@ -326,14 +335,21 @@ export function createFieldObjects(){
  const layout=()=>{
   const grid=document.querySelector<HTMLElement>('.project-grid');if(!grid)return;
   const cards=[...grid.querySelectorAll<HTMLElement>('[data-field-card]')];if(!cards.length){ready=false;return;}
-  const bounds=grid.getBoundingClientRect(),rows:number[]=[];
-  for(const card of cards){const top=card.getBoundingClientRect().top+window.scrollY;if(!rows.some(row=>Math.abs(row-top)<4))rows.push(top);}
+  const rows:number[]=[],rects=cards.map(card=>card.getBoundingClientRect());
+  for(const rect of rects){const top=rect.top+window.scrollY;if(!rows.some(row=>Math.abs(row-top)<4))rows.push(top);}
+  // Keep clear of where the cards actually sit in depth mode: spread, curved, jittered and turned.
+  const firstTop=Math.min(...rows);let left=Infinity,right=-Infinity;
+  for(const rect of rects){
+   const place=cardPlacement(rect.left,rect.width,rect.top+window.scrollY,firstTop,width),centre=rect.left+rect.width/2+place.shiftX,half=rect.width/2*Math.abs(Math.cos(place.yaw*Math.PI/180))+90;
+   left=Math.min(left,centre-half);right=Math.max(right,centre+half);
+  }
+  const rowTops=rows.map(row=>row+(row-firstTop)*.22);
   const size=Math.min(180,Math.max(85,width*.145));
   models.forEach(({anchor,size:modelSize,gap,depth,scale},index)=>{
-   const side=index%2===1?1:-1,x=side<0?bounds.left-size*gap:bounds.right+size*gap;
+   const side=index%2===1?1:-1,x=side<0?left-size*gap:right+size*gap;
    const rowPosition=index*(rows.length-1)/Math.max(1,models.length-1);
    const row=Math.floor(rowPosition),blend=rowPosition-row;
-   const rowTop=THREE.MathUtils.lerp(rows[row],rows[Math.min(row+1,rows.length-1)],blend);
+   const rowTop=THREE.MathUtils.lerp(rowTops[row],rowTops[Math.min(row+1,rowTops.length-1)],blend);
    anchor.position.set(x-width/2,height/2-(rowTop+Math.min(230,size*1.3)),depth);
    anchor.scale.setScalar(size*scale/modelSize);
   });ready=true;
@@ -375,6 +391,20 @@ export function createFieldObjects(){
    });
    // Render when a miniature is in view, or whenever external content is mounted.
    if(visible||external>0){renderer.autoClear=false;renderer.clearDepth();renderer.render(scene,cameraView);renderer.autoClear=true;}
+  },
+  /** Off the first dive's critical path: builds one miniature per idle slice, then compiles every
+   * shader in the scene (cards and portrait included) in parallel where the browser supports it. */
+  warm(renderer:THREE.WebGLRenderer,schedule:(task:()=>void)=>void){
+   const pending=models.filter(model=>!model.mesh);
+   const step=()=>{
+    const model=pending.shift();
+    if(model){model.mesh=new THREE.Mesh(model.build(),material);model.mesh.name=model.name;model.mesh.visible=false;model.anchor.add(model.mesh);schedule(step);return;}
+    // compile() only visits visible objects, so everything is shown for the traversal and then restored.
+    const hidden:THREE.Object3D[]=[];scene.traverse(object=>{if(!object.visible){hidden.push(object);object.visible=true;}});
+    void renderer.compileAsync(scene,cameraView).catch(()=>{});
+    hidden.forEach(object=>{object.visible=false;});
+   };
+   schedule(step);
   },
   dispose(){models.forEach(({mesh})=>mesh?.geometry.dispose());material.dispose();scene.clear();}
  };

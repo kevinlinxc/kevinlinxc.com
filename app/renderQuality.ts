@@ -31,7 +31,7 @@ export function currentDevicePolicy(){
 // A generous window covers the entire 40-degree mobile camera sweep, including
 // cards pulled into view by perspective. Desktop keeps the complete scene.
 export function withinDiveWindow(top:number,height:number,scroll:number,viewport:number){
- return top+height>=scroll-viewport*1.5&&top<=scroll+viewport*2.5;
+ return top+height>=scroll-viewport*.75&&top<=scroll+viewport*1.75;
 }
 
 export function createRenderQuality(initialTier=0){
