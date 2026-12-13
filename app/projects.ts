@@ -2,6 +2,36 @@ type ProjectDate = { label: string; sort: number };
 type Project = { name: string; description: string; url: string; link: string; image: string | null; alt: string; date: ProjectDate; badApple?: boolean; note?: string; imageFit?: 'cover' | 'contain'; section?: 'projects' | 'engineering'; clips?: { name: string; url: string }[] };
 const projectEntries: Project[] = [
   {
+    "name": "Rubik's Cube CAPTCHA",
+    "description": "A CAPTCHA where you have to solve a Rubik's cube to prove you're human.",
+    "url": "https://kevinlinxc.github.io/rubiks-captcha/",
+    "link": "Try it",
+    "image": "/assets/projects/rubiks-captcha.webp",
+    "alt": "A Rubik's cube CAPTCHA open on a sign-up form",
+    "clips": [
+      {
+        "name": "GitHub",
+        "url": "https://github.com/kevinlinxc/rubiks-captcha"
+      }
+    ],
+    "date": {
+      "label": "December 2026",
+      "sort": 20261212
+    }
+  },
+  {
+    "name": "Pairadactyl",
+    "description": "A daily word game where you link two words with a chain of compound words and phrases.",
+    "url": "https://pairadactyl.com/",
+    "link": "Play the game",
+    "image": "/assets/projects/pairadactyl.webp",
+    "alt": "Pairadactyl, linking ice to root",
+    "date": {
+      "label": "December 2026",
+      "sort": 20261204
+    }
+  },
+  {
     "name": "Bad Apple but it's Strava",
     "badApple": true,
     "description": "Making Bad Apple but with Strava GPS data.",

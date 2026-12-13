@@ -1,5 +1,7 @@
 // Display-sized copies; original project artwork remains available.
 export const previewImages:Record<string,string> = {
+  "/assets/projects/rubiks-captcha.webp": "/assets/previews/rubiks-captcha.webp",
+  "/assets/projects/pairadactyl.webp": "/assets/previews/pairadactyl.webp",
   "/assets/projects/bad-apple-strava.webp": "/assets/previews/bad-apple-strava.webp",
   "/assets/projects/bad-apple-sleep.webp": "/assets/previews/bad-apple-sleep.webp",
   "/assets/projects/bad-apple-kitkat.webp": "/assets/previews/bad-apple-kitkat.webp",
