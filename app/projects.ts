@@ -41,7 +41,7 @@ const projectEntries: Project[] = [
     "alt": "Bad Apple but it's galaxies, showing the Cat's Eye Nebula beside a Bad Apple frame",
     "date": {
       "label": "November 2026",
-      "sort": 20261129
+      "sort": 20261127
     }
   },
   {
