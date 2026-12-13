@@ -32,6 +32,19 @@ const projectEntries: Project[] = [
     }
   },
   {
+    "name": "Bad Apple but it's galaxies",
+    "badApple": true,
+    "description": "Bad Apple, but made from pictures of galaxies and nebulae.",
+    "url": "https://youtu.be/jIZxzbT06uc",
+    "link": "Video",
+    "image": "/assets/projects/bad-apple-galaxies.webp",
+    "alt": "Bad Apple but it's galaxies, showing the Cat's Eye Nebula beside a Bad Apple frame",
+    "date": {
+      "label": "November 2026",
+      "sort": 20261129
+    }
+  },
+  {
     "name": "Bad Apple but it's Strava",
     "badApple": true,
     "description": "Making Bad Apple but with Strava GPS data.",
